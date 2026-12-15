@@ -3,7 +3,9 @@ import { FirmwareOperationGate } from "./firmware-operation.js";
 import { QemuRuntime } from "./runtime.js";
 import { BrowserAudio } from "./audio.js";
 import {
+  COMMUNITY_ORIGIN,
   formatFirmwareSize,
+  normalizeCommunityOrigin,
   resolveCommunityPlayUrl,
   resolveFirmwarePresetId,
   validateFirmwareFile,
@@ -111,6 +113,7 @@ const uartBuffer = new UartConsoleBuffer();
 let uartPaused = false;
 let uartRenderPending = false;
 let allowLocalFirmwareUpload = false;
+let communityOrigin = COMMUNITY_ORIGIN;
 let fullscreenFallback = false;
 let screenshotFeedbackTimer = 0;
 let screenRecording = null;
@@ -927,6 +930,14 @@ async function configureFirmwareSources() {
     if (!response.ok) throw new Error(`运行配置请求失败: ${response.status}`);
     const config = await response.json();
     allowLocalFirmwareUpload = config.allowLocalFirmwareUpload === true;
+    if (typeof config.communityOrigin === "string") {
+      try {
+        communityOrigin = normalizeCommunityOrigin(config.communityOrigin);
+      } catch {
+        communityOrigin = COMMUNITY_ORIGIN;
+      }
+    }
+    communityPlayUrl.placeholder = `${communityOrigin}/plays/71/`;
     loadAnalytics(config.analytics);
   } catch (error) {
     allowLocalFirmwareUpload = false;
@@ -1155,7 +1166,10 @@ async function startApplication() {
   await configureFirmwareSources();
   showSimulatorNoticeOnce(simulatorNotice);
   try {
-    const initialCommunityPlayUrl = resolveCommunityPlayUrl(window.location.search);
+    const initialCommunityPlayUrl = resolveCommunityPlayUrl(
+      window.location.search,
+      communityOrigin,
+    );
     if (initialCommunityPlayUrl) {
       selectFirmwareSource("community");
       communityPlayUrl.value = initialCommunityPlayUrl;

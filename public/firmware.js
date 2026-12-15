@@ -8,7 +8,30 @@ export const FIRMWARE_PRESET_IDS_BY_URL_ID = Object.freeze({
   4: "feishu-calendar-assistant",
 });
 
-export function resolveCommunityPlayUrl(search) {
+export function normalizeCommunityOrigin(value, fallback = COMMUNITY_ORIGIN) {
+  if (value === undefined || value === null || String(value).trim() === "") {
+    return fallback;
+  }
+  let url;
+  try {
+    url = new URL(String(value).trim());
+  } catch {
+    throw new Error("社区站点地址格式无效");
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    (url.pathname && url.pathname !== "/") ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error("社区站点地址必须是纯 HTTPS Origin");
+  }
+  return url.origin;
+}
+
+export function resolveCommunityPlayUrl(search, communityOrigin = COMMUNITY_ORIGIN) {
   const parameters = new URLSearchParams(search);
   if (!parameters.has("play")) return null;
 
@@ -16,7 +39,8 @@ export function resolveCommunityPlayUrl(search) {
   if (!/^[1-9]\d*$/.test(playId || "")) {
     throw new Error("URL 参数 play 必须是正整数玩法 ID");
   }
-  return `${COMMUNITY_ORIGIN}/plays/${playId}/`;
+  const origin = normalizeCommunityOrigin(communityOrigin);
+  return `${origin}/plays/${playId}/`;
 }
 
 export function resolveFirmwarePresetId(

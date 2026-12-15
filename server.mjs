@@ -6,8 +6,10 @@ import { fileURLToPath } from "node:url";
 
 import {
   CommunityImportError,
+  communityOriginFromEnv,
   createCommunityFirmwareCache,
   fetchCommunityFirmware,
+  normalizeCommunityOrigin,
 } from "./community-import.mjs";
 import {
   defaultLogger,
@@ -152,6 +154,7 @@ async function readJsonRequest(request) {
 
 async function serveCommunityFirmware(request, response, {
   communityFirmwareFetcher,
+  communityOrigin,
   firmwareCache,
   logger,
   requestId,
@@ -166,6 +169,7 @@ async function serveCommunityFirmware(request, response, {
     const payload = await readJsonRequest(request);
     const firmware = await communityFirmwareFetcher(payload?.url, undefined, {
       cache: firmwareCache,
+      communityOrigin,
       onRetry: ({ attempt, delayMs, error }) => {
         logger.warn("community_firmware_retry", {
           request_id: requestId,
@@ -250,6 +254,7 @@ async function serve(request, response, {
   if (requestUrl.pathname === "/api/community-firmware") {
     await serveCommunityFirmware(request, response, {
       communityFirmwareFetcher,
+      communityOrigin: runtimeConfig.communityOrigin,
       firmwareCache,
       logger,
       requestId,
@@ -319,11 +324,16 @@ async function serve(request, response, {
 
 export function createAppServer(options = {}) {
   const logger = options.logger ?? defaultLogger;
+  const env = options.env ?? process.env;
+  const communityOrigin = normalizeCommunityOrigin(
+    options.communityOrigin ?? communityOriginFromEnv(env),
+  );
   const runtimeConfig = Object.freeze({
     allowLocalFirmwareUpload:
-      options.allowLocalFirmwareUpload ?? localFirmwareUploadEnabled(),
+      options.allowLocalFirmwareUpload ?? localFirmwareUploadEnabled({ env }),
     analytics:
-      options.analytics ?? umamiAnalyticsConfig(options.env ?? process.env),
+      options.analytics ?? umamiAnalyticsConfig(env),
+    communityOrigin,
   });
   const communityFirmwareFetcher =
     options.communityFirmwareFetcher ?? fetchCommunityFirmware;

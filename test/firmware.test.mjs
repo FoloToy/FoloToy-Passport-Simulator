@@ -57,6 +57,10 @@ test("resolves a community play ID from the URL", () => {
     resolveCommunityPlayUrl("?debug=network&play=71&id=1"),
     "https://ai-passport.folotoy.cn/plays/71/",
   );
+  assert.equal(
+    resolveCommunityPlayUrl("?play=88", "https://ai-passport.folotoy.com/"),
+    "https://ai-passport.folotoy.com/plays/88/",
+  );
   assert.equal(resolveCommunityPlayUrl("?id=1"), null);
 });
 

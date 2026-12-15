@@ -4,9 +4,14 @@ import { createHash } from "node:crypto";
 import {
   COMMUNITY_ORIGIN,
   MAX_FIRMWARE_BYTES,
+  normalizeCommunityOrigin,
 } from "./public/firmware.js";
 
-export { COMMUNITY_ORIGIN };
+export { COMMUNITY_ORIGIN, normalizeCommunityOrigin };
+
+export function communityOriginFromEnv(env = process.env) {
+  return normalizeCommunityOrigin(env.EMULATOR_COMMUNITY_ORIGIN, COMMUNITY_ORIGIN);
+}
 
 export const COMMUNITY_DOWNLOAD_RETRIES = 3;
 const COMMUNITY_RETRY_BASE_DELAY_MS = 250;
@@ -77,7 +82,9 @@ function upstreamResponseDetails(stage, response) {
   };
 }
 
-export function parseCommunityPlayUrl(value) {
+export function parseCommunityPlayUrl(value, { communityOrigin = COMMUNITY_ORIGIN } = {}) {
+  const allowedOrigin = normalizeCommunityOrigin(communityOrigin);
+  const allowedHost = allowedOrigin.replace(/^https:\/\//, "");
   if (typeof value !== "string" || !value.trim()) {
     throw new CommunityImportError("请输入 FoloToy 社区玩法链接");
   }
@@ -91,8 +98,8 @@ export function parseCommunityPlayUrl(value) {
   } catch {
     throw new CommunityImportError("社区玩法链接格式无效");
   }
-  if (url.origin !== COMMUNITY_ORIGIN || url.username || url.password) {
-    throw new CommunityImportError("仅支持 ai-passport.folotoy.cn 的 HTTPS 链接");
+  if (url.origin !== allowedOrigin || url.username || url.password) {
+    throw new CommunityImportError(`仅支持 ${allowedHost} 的 HTTPS 链接`);
   }
 
   let segments;
@@ -101,7 +108,7 @@ export function parseCommunityPlayUrl(value) {
   } catch {
     throw new CommunityImportError("社区玩法链接格式无效");
   }
-  if (segments[0] === "en") segments = segments.slice(1);
+  if (segments[0] === "en" || segments[0] === "zh") segments = segments.slice(1);
   if (segments[0] !== "plays") {
     throw new CommunityImportError("请输入 FoloToy 社区的玩法详情链接");
   }
@@ -190,14 +197,24 @@ export async function fetchCommunityFirmware(
     onRetry = () => {},
     retryDelay = waitForRetry,
     cache,
+    communityOrigin = COMMUNITY_ORIGIN,
   } = {},
 ) {
-  const reference = parseCommunityPlayUrl(value);
+  const allowedOrigin = normalizeCommunityOrigin(communityOrigin);
+  const preferEnglishTitle = allowedOrigin === "https://ai-passport.folotoy.com";
+  const pickPlayTitle = (play) => String(
+    (preferEnglishTitle
+      ? (play.title?.en || play.title?.zh)
+      : (play.title?.zh || play.title?.en)) ||
+      play.slug ||
+      "社区固件",
+  );
+  const reference = parseCommunityPlayUrl(value, { communityOrigin: allowedOrigin });
   const metadataPath = reference.kind === "id"
     ? `/api/plays/id/${encodeURIComponent(reference.value)}`
     : `/api/plays/${encodeURIComponent(reference.value)}`;
   const metadataResponse = await retryCommunityOperation(async () => {
-    const response = await fetchImpl(`${COMMUNITY_ORIGIN}${metadataPath}`, {
+    const response = await fetchImpl(`${allowedOrigin}${metadataPath}`, {
       headers: { accept: "application/json" },
       redirect: "error",
       signal: AbortSignal.timeout(30_000),
@@ -238,18 +255,18 @@ export async function fetchCommunityFirmware(
     throw new CommunityImportError("社区固件缺少有效的 SHA-256", 422);
   }
 
-  const downloadUrl = new URL(firmware.url || play.downloadUrl || "", COMMUNITY_ORIGIN);
+  const downloadUrl = new URL(firmware.url || play.downloadUrl || "", allowedOrigin);
   if (
-    downloadUrl.origin !== COMMUNITY_ORIGIN ||
+    downloadUrl.origin !== allowedOrigin ||
     !downloadUrl.pathname.startsWith("/api/download/")
   ) {
     throw new CommunityImportError("社区固件下载地址无效", 422);
   }
 
-  const cacheKey = firmware.sha256.toLowerCase();
+  const cacheKey = `${allowedOrigin}:${firmware.sha256.toLowerCase()}`;
   const cached = cache?.entries?.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
-    const title = String(play.title?.zh || play.title?.en || play.slug || "社区固件");
+    const title = pickPlayTitle(play);
     return { ...cached, slug: String(play.slug || reference.value), title };
   }
   if (cached) cache.entries.delete(cacheKey);
@@ -333,7 +350,7 @@ export async function fetchCommunityFirmware(
     }
   }
 
-  const title = String(play.title?.zh || play.title?.en || play.slug || "社区固件");
+  const title = pickPlayTitle(play);
   return {
     bytes,
     sha256,

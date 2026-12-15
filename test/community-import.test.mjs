@@ -28,6 +28,63 @@ test("parses supported FoloToy community detail URLs", () => {
     parseCommunityPlayUrl("https://ai-passport.folotoy.cn/plays/community/61/doom/"),
     { kind: "id", value: "61" },
   );
+  assert.deepEqual(
+    parseCommunityPlayUrl("https://ai-passport.folotoy.com/zh/plays/71/", {
+      communityOrigin: "https://ai-passport.folotoy.com",
+    }),
+    { kind: "id", value: "71" },
+  );
+});
+
+test("downloads firmware from a configured overseas community origin", async () => {
+  const bytes = new Uint8Array([0xe9, 0x03, 0x02, 0x01]);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    if (String(url).includes("/api/plays/id/42")) {
+      return Response.json({
+        ok: true,
+        play: {
+          slug: "space-pong",
+          status: "published",
+          title: { zh: "太空乒乓", en: "Space Pong" },
+          firmware: {
+            available: true,
+            format: "esp-merged-0x0",
+            size: bytes.byteLength,
+            sha256,
+            url: "/api/download/community/42",
+          },
+        },
+      });
+    }
+    return new Response(bytes, {
+      headers: {
+        "content-length": String(bytes.byteLength),
+        "content-type": "application/octet-stream",
+      },
+    });
+  };
+
+  const result = await fetchCommunityFirmware(
+    "https://ai-passport.folotoy.com/plays/42/",
+    fetchImpl,
+    { communityOrigin: "https://ai-passport.folotoy.com" },
+  );
+  assert.equal(result.title, "Space Pong");
+  assert.equal(result.slug, "space-pong");
+  assert.equal(result.sha256, sha256);
+  assert.deepEqual(calls, [
+    "https://ai-passport.folotoy.com/api/plays/id/42",
+    "https://ai-passport.folotoy.com/api/download/community/42",
+  ]);
+  assert.throws(
+    () => parseCommunityPlayUrl("https://ai-passport.folotoy.cn/plays/42/", {
+      communityOrigin: "https://ai-passport.folotoy.com",
+    }),
+    /ai-passport\.folotoy\.com/,
+  );
 });
 
 test("rejects list pages, non-HTTPS origins, and unrelated hosts", () => {

@@ -80,6 +80,7 @@ change before remote embedding can work.
 | `HOST` | `127.0.0.1` | `0.0.0.0` | Address on which the HTTP server listens. |
 | `PORT` | `4190` | Platform-provided value | HTTP and WebSocket port. Railway supplies this automatically. |
 | `EMULATOR_ALLOW_LOCAL_FIRMWARE_UPLOAD` | Disabled | `0` | Set to `1` only when users should be able to select arbitrary local `.bin` files. |
+| `EMULATOR_COMMUNITY_ORIGIN` | `https://ai-passport.folotoy.cn` | Region site origin | HTTPS origin allowed for community play imports (e.g. `https://ai-passport.folotoy.com` for the US deployment). |
 | `EMULATOR_TRAFFIC_ANALYTICS` | Disabled | `1` when needed | Set to `1` to load the Umami Cloud analytics tracker. |
 | `UMAMI_WEBSITE_ID` | None | Umami website UUID | Website ID copied from the Umami tracking code. Required when analytics is enabled. |
 | `EMULATOR_NETWORK_ALLOW_PRIVATE` | Disabled | `0` | Set to `1` only in a trusted environment to allow emulated firmware to reach private, loopback, and reserved addresses. |
