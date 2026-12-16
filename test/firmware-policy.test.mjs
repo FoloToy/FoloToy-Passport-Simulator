@@ -48,6 +48,7 @@ test("runtime config exposes the server-selected firmware policy", async (t) => 
     allowLocalFirmwareUpload: false,
     analytics: null,
     communityOrigin: "https://ai-passport.folotoy.cn",
+    defaultLocale: "zh",
   });
 });
 
@@ -68,6 +69,7 @@ test("runtime config exposes a configured overseas community origin", async (t) 
     allowLocalFirmwareUpload: false,
     analytics: null,
     communityOrigin: "https://ai-passport.folotoy.com",
+    defaultLocale: "en",
   });
 });
 
