@@ -1,14 +1,25 @@
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
   CommunityImportError,
+  communityOriginFromEnv,
   createCommunityFirmwareCache,
   fetchCommunityFirmware,
+  firmwareCdnOriginsFromEnv,
+  normalizeCommunityOrigin,
+  normalizeFirmwareCdnOrigins,
 } from "./community-import.mjs";
+import {
+  defaultLocaleFromEnv,
+  localizeHtml,
+  normalizeLocale,
+  resolveLocale,
+  translateText,
+} from "./public/i18n.js";
 import {
   defaultLogger,
   errorLogFields,
@@ -152,7 +163,10 @@ async function readJsonRequest(request) {
 
 async function serveCommunityFirmware(request, response, {
   communityFirmwareFetcher,
+  communityOrigin,
+  defaultLocale,
   firmwareCache,
+  firmwareCdnOrigins,
   logger,
   requestId,
 }) {
@@ -162,10 +176,14 @@ async function serveCommunityFirmware(request, response, {
     return;
   }
 
+  const locale = normalizeLocale(request.headers["x-emulator-locale"], defaultLocale);
+
   try {
     const payload = await readJsonRequest(request);
     const firmware = await communityFirmwareFetcher(payload?.url, undefined, {
       cache: firmwareCache,
+      communityOrigin,
+      firmwareCdnOrigins,
       onRetry: ({ attempt, delayMs, error }) => {
         logger.warn("community_firmware_retry", {
           request_id: requestId,
@@ -204,12 +222,13 @@ async function serveCommunityFirmware(request, response, {
         includeStack: !(error instanceof CommunityImportError) && !timedOut,
       }),
     });
+    const rawMessage = timedOut
+      ? "FoloToy 社区请求超时"
+      : error instanceof CommunityImportError
+        ? error.message
+        : "FoloToy 社区请求失败";
     writeJson(response, status, {
-      error: timedOut
-        ? "FoloToy 社区请求超时"
-        : error instanceof CommunityImportError
-          ? error.message
-          : "FoloToy 社区请求失败",
+      error: translateText(rawMessage, locale),
     });
   }
 }
@@ -217,6 +236,7 @@ async function serveCommunityFirmware(request, response, {
 async function serve(request, response, {
   communityFirmwareFetcher,
   firmwareCache,
+  firmwareCdnOrigins,
   logger,
   requestId,
   runtimeConfig,
@@ -250,7 +270,10 @@ async function serve(request, response, {
   if (requestUrl.pathname === "/api/community-firmware") {
     await serveCommunityFirmware(request, response, {
       communityFirmwareFetcher,
+      communityOrigin: runtimeConfig.communityOrigin,
+      defaultLocale: runtimeConfig.defaultLocale,
       firmwareCache,
+      firmwareCdnOrigins,
       logger,
       requestId,
     });
@@ -268,6 +291,37 @@ async function serve(request, response, {
     response.writeHead(404, securityHeaders);
     response.end("Not found");
     return;
+  }
+
+  if (requestUrl.pathname === "/" || requestUrl.pathname === "/index.html") {
+    try {
+      const pageLocale = resolveLocale({
+        defaultLocale: runtimeConfig.defaultLocale,
+        search: requestUrl.search,
+      });
+      const rawHtml = await readFile(filename, "utf8");
+      const localized = Buffer.from(
+        localizeHtml(rawHtml, pageLocale, runtimeConfig.communityOrigin),
+        "utf8",
+      );
+      response.writeHead(200, {
+        ...securityHeaders,
+        "cache-control": "no-store",
+        "content-length": localized.byteLength,
+        "content-type": mimeTypes[".html"],
+      });
+      response.end(request.method === "HEAD" ? undefined : localized);
+      return;
+    } catch (error) {
+      logger.error("static_asset_read_failed", {
+        request_id: requestId,
+        path: requestUrl.pathname,
+        ...errorLogFields(error, { includeStack: true }),
+      });
+      response.writeHead(500, securityHeaders);
+      response.end("Internal server error");
+      return;
+    }
   }
 
   try {
@@ -319,11 +373,23 @@ async function serve(request, response, {
 
 export function createAppServer(options = {}) {
   const logger = options.logger ?? defaultLogger;
+  const env = options.env ?? process.env;
+  const communityOrigin = normalizeCommunityOrigin(
+    options.communityOrigin ?? communityOriginFromEnv(env),
+  );
+  const firmwareCdnOrigins = normalizeFirmwareCdnOrigins(
+    options.firmwareCdnOrigins ?? firmwareCdnOriginsFromEnv(env),
+  );
+  const defaultLocale = normalizeLocale(
+    options.defaultLocale ?? defaultLocaleFromEnv(env, communityOrigin),
+  );
   const runtimeConfig = Object.freeze({
     allowLocalFirmwareUpload:
-      options.allowLocalFirmwareUpload ?? localFirmwareUploadEnabled(),
+      options.allowLocalFirmwareUpload ?? localFirmwareUploadEnabled({ env }),
     analytics:
-      options.analytics ?? umamiAnalyticsConfig(options.env ?? process.env),
+      options.analytics ?? umamiAnalyticsConfig(env),
+    communityOrigin,
+    defaultLocale,
   });
   const communityFirmwareFetcher =
     options.communityFirmwareFetcher ?? fetchCommunityFirmware;
@@ -333,6 +399,7 @@ export function createAppServer(options = {}) {
     serve(request, response, {
       communityFirmwareFetcher,
       firmwareCache,
+      firmwareCdnOrigins,
       logger,
       requestId,
       runtimeConfig,
@@ -344,7 +411,9 @@ export function createAppServer(options = {}) {
         ...errorLogFields(error, { includeStack: true }),
       });
       if (!response.headersSent) {
-        writeJson(response, 500, { error: "服务器内部错误" });
+        writeJson(response, 500, {
+          error: translateText("服务器内部错误", runtimeConfig.defaultLocale),
+        });
       } else {
         response.destroy(error);
       }

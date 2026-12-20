@@ -28,6 +28,63 @@ test("parses supported FoloToy community detail URLs", () => {
     parseCommunityPlayUrl("https://ai-passport.folotoy.cn/plays/community/61/doom/"),
     { kind: "id", value: "61" },
   );
+  assert.deepEqual(
+    parseCommunityPlayUrl("https://ai-passport.folotoy.com/zh/plays/71/", {
+      communityOrigin: "https://ai-passport.folotoy.com",
+    }),
+    { kind: "id", value: "71" },
+  );
+});
+
+test("downloads firmware from a configured overseas community origin", async () => {
+  const bytes = new Uint8Array([0xe9, 0x03, 0x02, 0x01]);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    if (String(url).includes("/api/plays/id/42")) {
+      return Response.json({
+        ok: true,
+        play: {
+          slug: "space-pong",
+          status: "published",
+          title: { zh: "太空乒乓", en: "Space Pong" },
+          firmware: {
+            available: true,
+            format: "esp-merged-0x0",
+            size: bytes.byteLength,
+            sha256,
+            url: "/api/download/community/42",
+          },
+        },
+      });
+    }
+    return new Response(bytes, {
+      headers: {
+        "content-length": String(bytes.byteLength),
+        "content-type": "application/octet-stream",
+      },
+    });
+  };
+
+  const result = await fetchCommunityFirmware(
+    "https://ai-passport.folotoy.com/plays/42/",
+    fetchImpl,
+    { communityOrigin: "https://ai-passport.folotoy.com" },
+  );
+  assert.equal(result.title, "Space Pong");
+  assert.equal(result.slug, "space-pong");
+  assert.equal(result.sha256, sha256);
+  assert.deepEqual(calls, [
+    "https://ai-passport.folotoy.com/api/plays/id/42",
+    "https://ai-passport.folotoy.com/api/download/community/42",
+  ]);
+  assert.throws(
+    () => parseCommunityPlayUrl("https://ai-passport.folotoy.cn/plays/42/", {
+      communityOrigin: "https://ai-passport.folotoy.com",
+    }),
+    /ai-passport\.folotoy\.com/,
+  );
 });
 
 test("rejects list pages, non-HTTPS origins, and unrelated hosts", () => {
@@ -269,4 +326,107 @@ test("rejects firmware whose bytes do not match published SHA-256", async () => 
     ),
     /SHA-256 校验失败/,
   );
+});
+
+test("follows a single validated 302 redirect to the firmware CDN", async () => {
+  const bytes = new Uint8Array([0xe9, 0x03, 0x02, 0x01, 0xaa, 0xbb]);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const cdnUrl = `https://s.folotoy.cn/firmwares/sha256/${sha256}.bin`;
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url: String(url), redirect: init?.redirect });
+    if (String(url).includes("/api/plays/id/3291")) {
+      return Response.json({
+        ok: true,
+        play: {
+          slug: "community-cb38f477",
+          status: "published",
+          title: { zh: "飞越云墟", en: "Cloud Dash" },
+          firmware: {
+            available: true,
+            format: "esp-merged-0x0",
+            size: bytes.byteLength,
+            sha256,
+            url: "/api/download/community/community-cb38f477",
+          },
+        },
+      });
+    }
+    if (String(url).includes("/api/download/community/community-cb38f477")) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: cdnUrl,
+          "x-ai-passport-firmware-delivery": "cdn-redirect",
+        },
+      });
+    }
+    assert.equal(String(url), cdnUrl);
+    return new Response(bytes, {
+      headers: {
+        "content-length": String(bytes.byteLength),
+        "content-type": "application/octet-stream",
+      },
+    });
+  };
+
+  const result = await fetchCommunityFirmware(
+    "https://ai-passport.folotoy.cn/plays/3291/",
+    fetchImpl,
+  );
+  assert.equal(result.title, "飞越云墟");
+  assert.equal(result.slug, "community-cb38f477");
+  assert.equal(result.sha256, sha256);
+  assert.deepEqual(result.bytes, Buffer.from(bytes));
+  assert.deepEqual(calls, [
+    { url: "https://ai-passport.folotoy.cn/api/plays/id/3291", redirect: "error" },
+    { url: "https://ai-passport.folotoy.cn/api/download/community/community-cb38f477", redirect: "manual" },
+    { url: cdnUrl, redirect: "error" },
+  ]);
+});
+
+test("rejects firmware redirects to untrusted hosts or unexpected CDN paths", async () => {
+  const bytes = new Uint8Array([0xe9, 0x03, 0x02, 0x01]);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+
+  for (const badLocation of [
+    "https://evil.example/firmwares/sha256/abc.bin",
+    "http://s.folotoy.cn/firmwares/sha256/abc.bin",
+    "https://s.folotoy.cn/tools/not-firmware.bin",
+    "http://127.0.0.1:8080/firmwares/abc.bin",
+  ]) {
+    let downloadCalls = 0;
+    const fetchImpl = async (url) => {
+      if (String(url).includes("/api/plays/id/3291")) {
+        return Response.json({
+          ok: true,
+          play: {
+            slug: "community-cb38f477",
+            status: "published",
+            title: { zh: "飞越云墟" },
+            firmware: {
+              available: true,
+              format: "esp-merged-0x0",
+              size: bytes.byteLength,
+              sha256,
+              url: "/api/download/community/community-cb38f477",
+            },
+          },
+        });
+      }
+      downloadCalls += 1;
+      return new Response(null, {
+        status: 302,
+        headers: { location: badLocation },
+      });
+    };
+
+    await assert.rejects(
+      fetchCommunityFirmware("https://ai-passport.folotoy.cn/plays/3291/", fetchImpl, {
+        retryDelay: async () => {},
+      }),
+      /社区固件下载地址无效/,
+    );
+    assert.equal(downloadCalls, 1, `should not retry or follow ${badLocation}`);
+  }
 });

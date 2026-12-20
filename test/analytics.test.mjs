@@ -54,6 +54,8 @@ test("runtime config exposes Umami configuration when enabled", async (t) => {
       provider: "umami",
       websiteId: WEBSITE_ID,
     },
+    communityOrigin: "https://ai-passport.folotoy.cn",
+    defaultLocale: "zh",
   });
 });
 

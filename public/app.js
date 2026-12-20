@@ -3,7 +3,9 @@ import { FirmwareOperationGate } from "./firmware-operation.js";
 import { QemuRuntime } from "./runtime.js";
 import { BrowserAudio } from "./audio.js";
 import {
+  COMMUNITY_ORIGIN,
   formatFirmwareSize,
+  normalizeCommunityOrigin,
   resolveCommunityPlayUrl,
   resolveFirmwarePresetId,
   validateFirmwareFile,
@@ -24,6 +26,17 @@ import {
 } from "./screen-recording.js";
 import { showSimulatorNoticeOnce } from "./simulator-notice.js";
 import { loadAnalytics } from "./analytics.js";
+import {
+  normalizeLocale,
+  resolveLocale,
+  t as translateKey,
+  translateText,
+} from "./i18n.js";
+
+let activeLocale = normalizeLocale(document.documentElement.lang, "zh");
+const msg = (key, params) => translateKey(activeLocale, key, params);
+const localizeError = (error, fallback = "") =>
+  translateText(error?.message || fallback, activeLocale);
 
 
 
@@ -111,6 +124,7 @@ const uartBuffer = new UartConsoleBuffer();
 let uartPaused = false;
 let uartRenderPending = false;
 let allowLocalFirmwareUpload = false;
+let communityOrigin = COMMUNITY_ORIGIN;
 let fullscreenFallback = false;
 let screenshotFeedbackTimer = 0;
 let screenRecording = null;
@@ -139,8 +153,8 @@ function renderUartConsole() {
     `${snapshot.lineCount.toLocaleString("en-US")} lines · ` +
     `${formatFirmwareSize(snapshot.totalBytes)}`;
   uartStats.title = snapshot.droppedChars ?
-    `${snapshot.droppedChars.toLocaleString("en-US")} 个旧字符已丢弃` :
-    "UART 缓冲区";
+    msg("uartDropped", { count: snapshot.droppedChars.toLocaleString("en-US") }) :
+    msg("uartBuffer");
   if (uartAutoscroll.checked) uartOutput.scrollTop = uartOutput.scrollHeight;
 }
 
@@ -229,8 +243,8 @@ function setUartPaused(paused) {
   uartState.parentElement.dataset.state = paused ? "paused" : "live";
   uartPause.textContent = paused ? "▶" : "Ⅱ";
   uartPause.setAttribute("aria-pressed", String(paused));
-  uartPause.setAttribute("aria-label", paused ? "继续 UART 输出" : "暂停 UART 输出");
-  uartPause.title = paused ? "继续" : "暂停";
+  uartPause.setAttribute("aria-label", paused ? msg("uartResumeAria") : msg("uartPauseAria"));
+  uartPause.title = paused ? msg("uartResumeTitle") : msg("uartPauseTitle");
   if (!paused) scheduleUartRender();
 }
 
@@ -250,15 +264,19 @@ function setRuntimeState(state, detail) {
 
 function setLoadingProgress(value, stage, detail) {
   const percent = Math.max(0, Math.min(100, Math.round(value)));
+  const localizedStage = translateText(stage, activeLocale);
+  const localizedDetail = translateText(detail, activeLocale);
   loadingProgressFill.style.width = `${percent}%`;
   loadingPercent.value = `${percent}%`;
   loadingPercent.textContent = `${percent}%`;
-  loadingStage.textContent = stage;
-  loadingDetail.textContent = detail;
+  loadingStage.textContent = localizedStage;
+  loadingDetail.textContent = localizedDetail;
   loadingProgress.setAttribute("aria-valuenow", String(percent));
   loadingProgress.setAttribute(
     "aria-valuetext",
-    `${percent}%，${stage}，${detail}`,
+    activeLocale === "en"
+      ? `${percent}%, ${localizedStage}, ${localizedDetail}`
+      : `${percent}%，${localizedStage}，${localizedDetail}`,
   );
 }
 
@@ -271,7 +289,7 @@ async function readFirmwareResponse(response, detail) {
   const total = Number(response.headers.get("content-length")) || 0;
   if (!response.body) {
     const firmware = await response.arrayBuffer();
-    setLoadingProgress(60, "固件下载完成", formatFirmwareSize(firmware.byteLength));
+    setLoadingProgress(60, msg("fwDownloaded"), formatFirmwareSize(firmware.byteLength));
     return firmware;
   }
 
@@ -285,8 +303,8 @@ async function readFirmwareResponse(response, detail) {
     loaded += value.byteLength;
     const byteDetail = total > 0
       ? `${formatFirmwareSize(loaded)} / ${formatFirmwareSize(total)}`
-      : `${formatFirmwareSize(loaded)} 已下载`;
-    setLoadingProgress(downloadProgressValue(loaded, total), "正在下载固件", byteDetail);
+      : msg("bytesDownloaded", { loaded: formatFirmwareSize(loaded) });
+    setLoadingProgress(downloadProgressValue(loaded, total), msg("fwDownloading"), byteDetail);
   }
 
   const bytes = new Uint8Array(loaded);
@@ -295,7 +313,7 @@ async function readFirmwareResponse(response, detail) {
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  setLoadingProgress(60, "固件下载完成", detail || formatFirmwareSize(loaded));
+  setLoadingProgress(60, msg("fwDownloaded"), detail || formatFirmwareSize(loaded));
   return bytes.buffer;
 }
 
@@ -306,16 +324,16 @@ function readLocalFirmware(file) {
       const total = event.lengthComputable ? event.total : file.size;
       setLoadingProgress(
         downloadProgressValue(event.loaded, total),
-        "正在读取本地固件",
+        msg("fwReadingLocal"),
         `${formatFirmwareSize(event.loaded)} / ${formatFirmwareSize(total)}`,
       );
     });
     reader.addEventListener("load", () => {
-      setLoadingProgress(60, "固件读取完成", formatFirmwareSize(file.size));
+      setLoadingProgress(60, msg("fwReadLocalDone"), formatFirmwareSize(file.size));
       resolve(reader.result);
     });
     reader.addEventListener("error", () => {
-      reject(reader.error || new Error("无法读取本地固件"));
+      reject(reader.error || new Error(msg("fwReadLocalError")));
     });
     reader.readAsArrayBuffer(file);
   });
@@ -346,7 +364,7 @@ function renderPresetStates() {
     button.classList.toggle("is-loading", loading);
     button.setAttribute("aria-pressed", String(active));
     button.querySelector(".preset-state").textContent =
-      loading ? "加载中" : active ? "当前" : "运行";
+      loading ? msg("presetLoading") : active ? msg("presetCurrent") : msg("presetRun");
   });
 }
 
@@ -359,7 +377,7 @@ function resetScreenOverlay() {
   overlay.classList.remove("is-unsupported", "is-error");
   loadingProgress.removeAttribute("aria-invalid");
   overlay.querySelector("strong").textContent = "QEMU WASM";
-  setLoadingProgress(0, "准备运行环境", "等待运行时镜像");
+  setLoadingProgress(0, msg("stagePreparing"), msg("detailWaitingImage"));
 }
 
 function buildRegisterGrid() {
@@ -451,9 +469,9 @@ function syncFullscreenState() {
   fullscreenToggle.setAttribute("aria-pressed", String(active));
   fullscreenToggle.setAttribute(
     "aria-label",
-    active ? "退出模拟器全屏" : "全屏显示模拟器",
+    active ? msg("fullscreenExit") : msg("fullscreenEnter"),
   );
-  fullscreenToggle.title = active ? "退出模拟器全屏" : "全屏显示模拟器";
+  fullscreenToggle.title = active ? msg("fullscreenExit") : msg("fullscreenEnter");
 }
 
 async function enterSimulatorFullscreen() {
@@ -495,8 +513,8 @@ function showScreenshotFeedback(state, message) {
   screenshotCopy.setAttribute(
     "aria-label",
     state === "success"
-      ? "模拟器屏幕截图已复制到剪贴板"
-      : "截取模拟器屏幕并复制到剪贴板",
+      ? msg("screenshotCopiedAria")
+      : msg("screenshotCopyAria"),
   );
   screenshotCopy.title = message;
   screenshotFeedback.dataset.state = state;
@@ -504,18 +522,18 @@ function showScreenshotFeedback(state, message) {
   screenshotFeedback.hidden = false;
   screenshotFeedbackTimer = window.setTimeout(() => {
     delete screenshotCopy.dataset.state;
-    screenshotCopy.setAttribute("aria-label", "截取模拟器屏幕并复制到剪贴板");
-    screenshotCopy.title = "复制屏幕截图";
+    screenshotCopy.setAttribute("aria-label", msg("screenshotCopyAria"));
+    screenshotCopy.title = msg("screenshotCopyTitle");
     screenshotFeedback.hidden = true;
   }, 2400);
 }
 
 function screenshotErrorMessage(error) {
-  if (/[\u4e00-\u9fff]/u.test(error?.message || "")) return error.message;
+  if (/[\u4e00-\u9fff]/u.test(error?.message || "")) return localizeError(error);
   if (["NotAllowedError", "SecurityError"].includes(error?.name)) {
-    return "无法访问剪贴板，请检查浏览器权限";
+    return msg("clipboardPermissionError");
   }
-  return "屏幕截图复制失败，请重试";
+  return msg("screenshotCopyFailed");
 }
 
 async function copySimulatorScreen() {
@@ -524,13 +542,13 @@ async function copySimulatorScreen() {
   screenshotCopy.disabled = true;
   screenshotCopy.setAttribute("aria-busy", "true");
   screenshotFeedback.removeAttribute("data-state");
-  screenshotFeedback.textContent = "正在复制屏幕截图";
+  screenshotFeedback.textContent = msg("screenshotCopying");
   screenshotFeedback.hidden = false;
 
   try {
     await copyCanvasPngToClipboard(display);
-    showScreenshotFeedback("success", "屏幕截图已复制到剪贴板");
-    log("屏幕截图已复制到剪贴板");
+    showScreenshotFeedback("success", msg("screenshotCopied"));
+    log(msg("screenshotCopied"));
   } catch (error) {
     const message = screenshotErrorMessage(error);
     showScreenshotFeedback("error", message);
@@ -547,12 +565,12 @@ function syncRecordingControl() {
     (!active && currentRuntimeState !== "running");
   recordingToggle.setAttribute("aria-pressed", String(active));
   recordingToggle.setAttribute("aria-busy", String(recordingStopping));
-  const label = !recordingSupported ? "当前浏览器不支持屏幕录制" :
-    recordingStopping ? "正在生成录屏视频" :
-    active ? "停止录屏并下载视频" : "开始录制 AI Passport 屏幕";
+  const label = !recordingSupported ? msg("recordingUnsupported") :
+    recordingStopping ? msg("recordingGenerating") :
+    active ? msg("recordingStopDownload") : msg("recordingStartAria");
   recordingToggle.setAttribute("aria-label", label);
   recordingToggle.title = label;
-  recordingLabel.textContent = recordingStopping ? "保存中" : active ? "停止" : "录屏";
+  recordingLabel.textContent = recordingStopping ? msg("recordingSaving") : active ? msg("recordingStop") : msg("recordingLabel");
   recordingTime.hidden = !active;
 }
 
@@ -574,7 +592,7 @@ async function toggleScreenRecording() {
     recordingStopping = true;
     window.clearInterval(recordingTimer);
     syncRecordingControl();
-    showRecordingFeedback("saving", "正在生成录屏视频…");
+    showRecordingFeedback("saving", msg("recordingGeneratingEllipsis"));
     screenRecording.stop();
     return;
   }
@@ -586,8 +604,8 @@ async function toggleScreenRecording() {
     updateRecordingTime();
     recordingTimer = window.setInterval(updateRecordingTime, 250);
     syncRecordingControl();
-    showRecordingFeedback("recording", "正在录制屏幕 · 点击停止并下载");
-    log("开始录制 AI Passport 屏幕");
+    showRecordingFeedback("recording", msg("recordingActiveFeedback"));
+    log(msg("recordingStartAria"));
     const blob = await screenRecording.completed;
     if (!blob) return;
     if (recordingUrl) URL.revokeObjectURL(recordingUrl);
@@ -595,12 +613,12 @@ async function toggleScreenRecording() {
     recordingDownload.href = recordingUrl;
     recordingDownload.download = recordingFilename(blob.type);
     recordingDownload.hidden = false;
-    showRecordingFeedback("success", `录屏已完成 · ${formatFirmwareSize(blob.size)}`);
+    showRecordingFeedback("success", msg("recordingDoneFeedback", { size: formatFirmwareSize(blob.size) }));
     recordingDownload.click();
-    log("屏幕录制完成，可点击“下载视频”保存");
+    log(msg("recordingDoneLog"));
   } catch (error) {
-    const message = /[\u4e00-\u9fff]/u.test(error?.message || "") ? error.message :
-      "屏幕录制失败，请重试或使用新版浏览器";
+    const message = /[\u4e00-\u9fff]/u.test(error?.message || "") ? localizeError(error) :
+      msg("recordingFailedFallback");
     showRecordingFeedback("error", message);
     log(message);
   } finally {
@@ -623,11 +641,11 @@ function drawFrame({ pixels, x = 0, y = 0, width, height }) {
 // Send physical transitions immediately. The firmware already recognizes clicks,
 // double clicks and holds; delaying a click here added 300 ms to every interaction.
 function startButtonPress(key) {
-  if (key === "POWER") { runtime.restart(); log("POWER 按下"); return; }
+  if (key === "POWER") { runtime.restart(); log(msg("keyPressed", { key: "POWER" })); return; }
   if (activeButtonGestures.has(key)) return;
   activeButtonGestures.set(key, true);
   runtime.setButton(key, true);
-  log(`${key} 按下`);
+  log(msg("keyPressed", { key }));
 }
 
 function finishButtonPress(key) {
@@ -658,23 +676,23 @@ runtime.addEventListener("state", (event) => {
     resetScreenOverlay();
   }
   if (state === "running") {
-    setLoadingProgress(100, "装载完成", `${activeFirmwareName} 已启动`);
+    setLoadingProgress(100, msg("stageLoaded"), msg("detailStarted", { name: activeFirmwareName }));
     if (pendingPresetId !== undefined) activePresetId = pendingPresetId;
     pendingPresetId = undefined;
     setUploadBusy(false);
-    setRuntimeState(state, `${activeFirmwareName} 已运行`);
-    presetFeedback.textContent = `${activeFirmwareName} 已刷写并运行`;
-    log(`${activeFirmwareName} 已自动运行`);
+    setRuntimeState(state, msg("stateRunning", { name: activeFirmwareName }));
+    presetFeedback.textContent = msg("presetFlashedRunning", { name: activeFirmwareName });
+    log(msg("logAutoRunning", { name: activeFirmwareName }));
   } else if (state === "loading") {
     resetButtonGestures();
     setUploadBusy(true);
-    setRuntimeState(state, `正在加载 ${activeFirmwareName}`);
+    setRuntimeState(state, msg("stateLoading", { name: activeFirmwareName }));
     if (loadingProgress.getAttribute("aria-valuenow") === "0") {
-      setLoadingProgress(3, "准备装载固件", activeFirmwareName);
+      setLoadingProgress(3, msg("stagePreparingFw"), activeFirmwareName);
     }
   } else {
-    setLoadingProgress(18, "正在重启虚拟设备", "重置处理器与外设状态");
-    setRuntimeState(state, "QEMU 重启中");
+    setLoadingProgress(18, msg("stageRestarting"), msg("detailResetting"));
+    setRuntimeState(state, msg("stateRestarting"));
     log("QEMU hard restart");
   }
   renderPresetStates();
@@ -687,8 +705,13 @@ runtime.addEventListener("frame", (event) => drawFrame(event.detail));
 runtime.addEventListener("audio-config", (event) => audio.configure(event.detail));
 runtime.addEventListener("audio", (event) => audio.play(event.detail));
 runtime.addEventListener("microphone-status", ({ detail }) => {
-  const message = `麦克风：采集 ${detail.capturedFrames} 样本 · 写入固件缓冲区 ${detail.deliveredBytes} 字节 · ` +
-    `${detail.sampleRate} Hz / ${detail.channels} 声道 · 电平 ${(detail.level * 100).toFixed(2)}%`;
+  const message = msg("micStatus", {
+    frames: detail.capturedFrames,
+    bytes: detail.deliveredBytes,
+    rate: detail.sampleRate,
+    channels: detail.channels,
+    level: (detail.level * 100).toFixed(2),
+  });
   document.querySelector('#microphone-status').textContent = message;
   microphoneToggle.title = message;
 });
@@ -718,7 +741,7 @@ runtime.addEventListener('firmware', async ({ detail }) => {
       provisionableFirmware = detail.bytes;
       syncVirtualWifiControl();
     }
-  } catch (error) { log(`配网适配检查失败：${error.message}`); }
+  } catch (error) { log(msg("provCheckFailed", { message: localizeError(error) })); }
 });
 virtualWifiButton.addEventListener('click', async () => {
   const firmware = provisionableFirmware;
@@ -726,13 +749,13 @@ virtualWifiButton.addEventListener('click', async () => {
   const operation = beginFirmwareOperation();
   try {
     const response = await fetch('/assets/provisioning/xiaozhi-wifi.nvs');
-    if (!response.ok) throw new Error('读取模拟配网配置失败');
+    if (!response.ok) throw new Error(msg("provReadFailed"));
     const configured = await provisionXiaozhi(firmware, new Uint8Array(await response.arrayBuffer()));
     if (!firmwareOperations.isCurrent(operation)) return;
-    log('已为小智写入模拟 Wi-Fi 配置，正在重启。此操作只修改本次模拟的虚拟 Flash。');
+    log(msg("provWrittenLog"));
     await runtime.loadFirmware(configured);
   } catch (error) {
-    log(`模拟配网失败：${error.message}`);
+    log(msg("provFailedLog", { message: localizeError(error) }));
     if (firmwareOperations.isCurrent(operation)) {
       provisionableFirmware = firmware;
       setUploadBusy(false);
@@ -769,34 +792,35 @@ runtime.addEventListener("network-event", (event) => {
   }
   appendNetworkEvent(event.detail);
   if (event.detail.event === "connection-blocked") {
-    log(`网络请求已阻止：${event.detail.target}`);
+    log(msg("netBlockedLog", { target: event.detail.target }));
   }
 });
 runtime.addEventListener("unsupported-feature", (event) => {
   if (event.detail.feature !== "ble") return;
   audio.reset();
   setUploadBusy(false);
-  setRuntimeState("unsupported", "检测到 BLE，模拟器已暂停");
+  setRuntimeState("unsupported", msg("blePausedState"));
   overlay.classList.add("is-unsupported");
-  overlay.querySelector("strong").textContent = "模拟器暂不支持蓝牙";
-  loadingDetail.textContent = "This Emulator Does Not Support BLE";
-  presetFeedback.textContent = `${activeFirmwareName} 需要 BLE，已停止运行`;
-  log(`${activeFirmwareName} 使用了暂不支持的 BLE`);
+  overlay.querySelector("strong").textContent = msg("bleOverlayTitle");
+  loadingDetail.textContent = msg("bleOverlayDetail");
+  presetFeedback.textContent = msg("blePresetFeedback", { name: activeFirmwareName });
+  log(msg("bleLog", { name: activeFirmwareName }));
 });
 runtime.addEventListener("error", (event) => {
   pendingPresetId = undefined;
   setUploadBusy(false);
-  setRuntimeState("error", "运行时不可用");
+  setRuntimeState("error", msg("runtimeUnavailable"));
   overlay.classList.add("is-error");
   loadingProgress.setAttribute("aria-invalid", "true");
+  const detail = translateText(event.detail, activeLocale);
   setLoadingProgress(
     loadingProgress.getAttribute("aria-valuenow"),
-    "装载失败",
-    event.detail,
+    msg("stageLoadFailed"),
+    detail,
   );
-  presetFeedback.textContent = `加载失败：${event.detail}`;
+  presetFeedback.textContent = msg("presetLoadFailed", { detail });
   renderPresetStates();
-  log(event.detail);
+  log(detail);
 });
 
 document.querySelectorAll("[data-key]").forEach((button) => {
@@ -826,16 +850,16 @@ document.querySelectorAll("[data-key]").forEach((button) => {
   button.addEventListener("pointerleave", () => button.classList.remove("is-pressed"));
 });
 document.querySelector("#restart-runtime").addEventListener("click", () => {
-  if (!runtime.restart()) log("无法硬重启：WASM runtime 未安装");
+  if (!runtime.restart()) log(msg("restartUnavailableLog"));
 });
 audioEnable.addEventListener("click", async () => {
   try {
     await audio.enableOutput();
     audioEnable.classList.add("is-active");
     audioEnable.setAttribute("aria-pressed", "true");
-    log("扬声器输出已启用");
+    log(msg("audioEnabledLog"));
   } catch (error) {
-    log(`扬声器启用失败：${error.message}`);
+    log(msg("audioEnableFailedLog", { message: localizeError(error) }));
   }
 });
 microphoneToggle.addEventListener("click", async () => {
@@ -846,19 +870,23 @@ microphoneToggle.addEventListener("click", async () => {
   try {
     await audio.startMicrophone();
   } catch (error) {
-    log(`麦克风启用失败：${error.message}`);
+    log(msg("micEnableFailedLog", { message: localizeError(error) }));
   }
 });
 audio.addEventListener("microphone", (event) => {
   microphoneToggle.classList.toggle("is-active", event.detail);
   microphoneToggle.setAttribute("aria-pressed", String(event.detail));
-  microphoneToggle.textContent = event.detail ? "MIC 已授权" : "授权 MIC";
-  log(event.detail ? "麦克风输入已启用" : "麦克风输入已关闭");
+  microphoneToggle.textContent = event.detail ? msg("micGranted") : msg("micGrant");
+  log(event.detail ? msg("micEnabledLog") : msg("micDisabledLog"));
 });
 audio.addEventListener("status", ({ detail }) => {
-  document.querySelector("#audio-status").textContent =
-    `声音缓冲 ${Math.round(detail.bufferedMs)} ms · 缓冲中断 ${detail.underruns} 次 · ` +
-    `采样 ${detail.inputRate} Hz · 已接收 ${detail.inputFrames} / 已播放 ${detail.outputFrames}`;
+  document.querySelector("#audio-status").textContent = msg("audioStatus", {
+    bufferedMs: Math.round(detail.bufferedMs),
+    underruns: detail.underruns,
+    inputRate: detail.inputRate,
+    inputFrames: detail.inputFrames,
+    outputFrames: detail.outputFrames,
+  });
 });
 inspectorToggle.addEventListener("click", () => {
   setInspectorOpen(!inspectorPanel.classList.contains("is-open"));
@@ -891,7 +919,7 @@ uartInputForm.addEventListener("submit", (event) => {
   event.preventDefault();
   const command = uartInput.value;
   if (!runtime.sendUart(encodeUartCommand(command))) {
-    log("UART 输入失败：运行时未就绪");
+    log(msg("uartNotReadyLog"));
     return;
   }
   uartInput.value = "";
@@ -914,32 +942,44 @@ function selectFirmwareSource(source) {
     panel.hidden = panel.id !== `firmware-source-${source}`;
   });
   if (source === "community") {
-    confirmFirmwareUpload.textContent = "导入并运行";
+    confirmFirmwareUpload.textContent = msg("confirmImportRun");
     window.setTimeout(() => communityPlayUrl.focus(), 0);
   } else {
-    confirmFirmwareUpload.textContent = "选择固件";
+    confirmFirmwareUpload.textContent = msg("confirmChooseFw");
   }
 }
 
 async function configureFirmwareSources() {
   try {
     const response = await fetch("/api/runtime-config", { cache: "no-store" });
-    if (!response.ok) throw new Error(`运行配置请求失败: ${response.status}`);
+    if (!response.ok) throw new Error(msg("runtimeConfigFailed", { status: response.status }));
     const config = await response.json();
     allowLocalFirmwareUpload = config.allowLocalFirmwareUpload === true;
+    activeLocale = resolveLocale({
+      defaultLocale: config.defaultLocale || activeLocale,
+      search: window.location.search,
+    });
+    if (typeof config.communityOrigin === "string") {
+      try {
+        communityOrigin = normalizeCommunityOrigin(config.communityOrigin);
+      } catch {
+        communityOrigin = COMMUNITY_ORIGIN;
+      }
+    }
+    communityPlayUrl.placeholder = `${communityOrigin}/plays/71/`;
     loadAnalytics(config.analytics);
   } catch (error) {
     allowLocalFirmwareUpload = false;
-    log(`本地固件入口保持关闭：${error.message}`);
+    log(msg("localUploadClosedLog", { message: localizeError(error) }));
   }
 
   firmwareSourceTabList.hidden = !allowLocalFirmwareUpload;
   firmwareInput.disabled = !allowLocalFirmwareUpload;
   uploadControl.disabled = false;
   uploadControl.setAttribute("aria-disabled", "false");
-  uploadLabel.textContent = allowLocalFirmwareUpload ? "上传固件" : "社区固件";
+  uploadLabel.textContent = allowLocalFirmwareUpload ? msg("uploadLabelLocal") : msg("uploadLabelCommunity");
   firmwareGuidanceTitle.textContent =
-    allowLocalFirmwareUpload ? "上传固件" : "加载社区固件";
+    allowLocalFirmwareUpload ? msg("dialogTitleLocal") : msg("dialogTitleCommunity");
   selectFirmwareSource(allowLocalFirmwareUpload ? "local" : "community");
 }
 
@@ -956,19 +996,19 @@ async function loadPresetFirmware(button) {
     pendingPresetId = button.dataset.firmwareId;
     activeFirmwareName = firmwareName;
     setUploadBusy(true);
-    setRuntimeState("loading", `正在下载 ${firmwareName}`);
+    setRuntimeState("loading", msg("stateDownloadingPreset", { name: firmwareName }));
     resetScreenOverlay();
-    setLoadingProgress(5, "正在请求固件", firmwareName);
-    presetFeedback.textContent = `正在加载 ${firmwareName}`;
+    setLoadingProgress(5, msg("stageRequestingFw"), firmwareName);
+    presetFeedback.textContent = msg("presetLoadingName", { name: firmwareName });
     renderPresetStates();
 
     const response = await fetch(firmwareUrl, { cache: "no-store" });
-    if (!response.ok) throw new Error(`镜像请求失败: ${response.status}`);
+    if (!response.ok) throw new Error(msg("imageRequestFailed", { status: response.status }));
     const firmware = await readFirmwareResponse(response, firmwareName);
     if (!firmwareOperations.isCurrent(operation)) return;
-    setLoadingProgress(62, "正在校验固件", formatFirmwareSize(firmware.byteLength));
+    setLoadingProgress(62, msg("stageValidatingFw"), formatFirmwareSize(firmware.byteLength));
     validateFirmwareFile({ name: firmwareUrl, size: firmware.byteLength });
-    log(`加载 ${firmwareName} (${formatFirmwareSize(firmware.byteLength)})`);
+    log(msg("logLoadedFw", { name: firmwareName, size: formatFirmwareSize(firmware.byteLength) }));
     await runtime.loadFirmware(firmware);
   } catch (error) {
     if (!firmwareOperations.isCurrent(operation)) return;
@@ -976,9 +1016,10 @@ async function loadPresetFirmware(button) {
     activeFirmwareName = previousFirmwareName;
     setUploadBusy(false);
     setRuntimeState(previousRuntimeState, previousRuntimeDetail);
-    presetFeedback.textContent = `${firmwareName} 加载失败：${error.message}`;
+    const errText = localizeError(error);
+    presetFeedback.textContent = msg("presetLoadFailedName", { name: firmwareName, message: errText });
     renderPresetStates();
-    log(`${firmwareName} 加载失败：${error.message}`);
+    log(msg("presetLoadFailedName", { name: firmwareName, message: errText }));
   }
 }
 
@@ -1008,36 +1049,39 @@ async function importCommunityFirmware() {
   try {
     pendingPresetId = null;
     setUploadBusy(true);
-    confirmFirmwareUpload.textContent = "正在导入…";
-    setRuntimeState("loading", "正在读取社区固件");
+    confirmFirmwareUpload.textContent = msg("importingButton");
+    setRuntimeState("loading", msg("stateReadingCommunity"));
     resetScreenOverlay();
-    setLoadingProgress(5, "正在连接 FoloToy 社区", "请求玩法固件");
-    presetFeedback.textContent = "正在导入社区固件";
+    setLoadingProgress(5, msg("stageConnectingCommunity"), msg("detailRequestingPlayFw"));
+    presetFeedback.textContent = msg("presetImportingCommunity");
     renderPresetStates();
 
     const response = await fetch("/api/community-firmware", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        "x-emulator-locale": activeLocale,
+      },
       body: JSON.stringify({ url: communityPlayUrl.value.trim() }),
     });
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
-      throw new Error(payload?.error || `社区固件请求失败: ${response.status}`);
+      throw new Error(payload?.error || msg("communityRequestFailed", { status: response.status }));
     }
 
-    const firmware = await readFirmwareResponse(response, "社区固件");
+    const firmware = await readFirmwareResponse(response, msg("communityFirmwareFallback"));
     if (!firmwareOperations.isCurrent(operation)) return;
-    let firmwareName = response.headers.get("x-firmware-name") || "社区固件";
+    let firmwareName = response.headers.get("x-firmware-name") || msg("communityFirmwareFallback");
     try {
       firmwareName = decodeURIComponent(firmwareName);
     } catch {
-      firmwareName = "社区固件";
+      firmwareName = msg("communityFirmwareFallback");
     }
-    setLoadingProgress(62, "正在校验固件", `${firmwareName} · ${formatFirmwareSize(firmware.byteLength)}`);
+    setLoadingProgress(62, msg("stageValidatingFw"), `${firmwareName} · ${formatFirmwareSize(firmware.byteLength)}`);
     validateFirmwareFile({ name: `${firmwareName}.bin`, size: firmware.byteLength });
     activeFirmwareName = firmwareName;
     firmwareGuidance.close();
-    log(`导入 ${firmwareName} (${formatFirmwareSize(firmware.byteLength)})`);
+    log(msg("logImportedFw", { name: firmwareName, size: formatFirmwareSize(firmware.byteLength) }));
     await runtime.loadFirmware(firmware);
   } catch (error) {
     if (!firmwareOperations.isCurrent(operation)) return;
@@ -1045,11 +1089,12 @@ async function importCommunityFirmware() {
     activeFirmwareName = previousFirmwareName;
     setUploadBusy(false);
     setRuntimeState(previousRuntimeState, previousRuntimeDetail);
-    confirmFirmwareUpload.textContent = "导入并运行";
-    uploadError.textContent = error.message;
-    presetFeedback.textContent = `社区固件导入失败：${error.message}`;
+    confirmFirmwareUpload.textContent = msg("confirmImportRun");
+    const errText = localizeError(error);
+    uploadError.textContent = errText;
+    presetFeedback.textContent = msg("communityImportFailed", { message: errText });
     renderPresetStates();
-    log(`社区固件导入失败：${error.message}`);
+    log(msg("communityImportFailed", { message: errText }));
     if (!firmwareGuidance.open) firmwareGuidance.showModal();
   }
 }
@@ -1061,7 +1106,7 @@ confirmFirmwareUpload.addEventListener("click", async () => {
   }
   if (!allowLocalFirmwareUpload) {
     selectFirmwareSource("community");
-    uploadError.textContent = "当前部署不允许加载本地固件";
+    uploadError.textContent = msg("localUploadDisallowed");
     return;
   }
   firmwareGuidance.close();
@@ -1087,12 +1132,12 @@ firmwareInput.addEventListener("change", async () => {
     pendingPresetId = null;
     activeFirmwareName = file.name;
     setUploadBusy(true);
-    setRuntimeState("loading", `正在读取 ${file.name}`);
+    setRuntimeState("loading", msg("stateReadingLocal", { name: file.name }));
     resetScreenOverlay();
-    setLoadingProgress(5, "正在校验本地固件", `${formatFirmwareSize(file.size)} · ${file.name}`);
-    presetFeedback.textContent = `正在加载本地固件 ${file.name}`;
+    setLoadingProgress(5, msg("stageValidatingLocal"), `${formatFirmwareSize(file.size)} · ${file.name}`);
+    presetFeedback.textContent = msg("presetLoadingLocal", { name: file.name });
     renderPresetStates();
-    log(`加载 ${file.name} (${formatFirmwareSize(file.size)})`);
+    log(msg("logLoadedFw", { name: file.name, size: formatFirmwareSize(file.size) }));
     const firmware = await readLocalFirmware(file);
     if (!firmwareOperations.isCurrent(operation)) return;
     await runtime.loadFirmware(firmware);
@@ -1102,10 +1147,11 @@ firmwareInput.addEventListener("change", async () => {
     activeFirmwareName = previousFirmwareName;
     setUploadBusy(false);
     setRuntimeState(previousRuntimeState, previousRuntimeDetail);
-    presetFeedback.textContent = `本地固件加载失败：${error.message}`;
+    const errText = localizeError(error);
+    presetFeedback.textContent = msg("localLoadFailed", { message: errText });
     renderPresetStates();
-    log(error.message);
-    uploadError.textContent = error.message;
+    log(errText);
+    uploadError.textContent = errText;
     firmwareGuidance.showModal();
   }
 });
@@ -1147,7 +1193,7 @@ window.addEventListener("blur", () => {
 buildRegisterGrid();
 renderUartConsole();
 resetNetworkView();
-setRuntimeState("waiting", "等待运行时");
+setRuntimeState("waiting", msg("stateWaitingRuntime"));
 clearDisplay();
 renderPresetStates();
 
@@ -1155,7 +1201,10 @@ async function startApplication() {
   await configureFirmwareSources();
   showSimulatorNoticeOnce(simulatorNotice);
   try {
-    const initialCommunityPlayUrl = resolveCommunityPlayUrl(window.location.search);
+    const initialCommunityPlayUrl = resolveCommunityPlayUrl(
+      window.location.search,
+      communityOrigin,
+    );
     if (initialCommunityPlayUrl) {
       selectFirmwareSource("community");
       communityPlayUrl.value = initialCommunityPlayUrl;
@@ -1164,9 +1213,10 @@ async function startApplication() {
     }
   } catch (error) {
     selectFirmwareSource("community");
-    uploadError.textContent = error.message;
-    presetFeedback.textContent = `社区固件导入失败：${error.message}`;
-    log(`社区固件导入失败：${error.message}`);
+    const errText = localizeError(error);
+    uploadError.textContent = errText;
+    presetFeedback.textContent = msg("communityImportFailed", { message: errText });
+    log(msg("communityImportFailed", { message: errText }));
     if (!firmwareGuidance.open) firmwareGuidance.showModal();
     return;
   }
@@ -1175,15 +1225,15 @@ async function startApplication() {
   runtime.start(initialPresetButton.dataset.firmwareUrl).catch((error) => {
     if (!firmwareOperations.isCurrent(operation)) return;
     setUploadBusy(false);
-    setRuntimeState("waiting", "等待 WASM QEMU");
+    setRuntimeState("waiting", msg("stateWaitingWasm"));
     overlay.classList.add("is-error");
     loadingProgress.setAttribute("aria-invalid", "true");
     setLoadingProgress(
       loadingProgress.getAttribute("aria-valuenow"),
-      "运行时未就绪",
-      "请检查 /public/wasm/manifest.json",
+      msg("stageRuntimeNotReady"),
+      msg("detailCheckManifest"),
     );
-    log(error.message);
+    log(localizeError(error));
   });
 }
 

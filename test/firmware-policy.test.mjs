@@ -47,6 +47,29 @@ test("runtime config exposes the server-selected firmware policy", async (t) => 
   assert.deepEqual(await response.json(), {
     allowLocalFirmwareUpload: false,
     analytics: null,
+    communityOrigin: "https://ai-passport.folotoy.cn",
+    defaultLocale: "zh",
+  });
+});
+
+test("runtime config exposes a configured overseas community origin", async (t) => {
+  const server = createAppServer({
+    allowLocalFirmwareUpload: false,
+    env: { EMULATOR_COMMUNITY_ORIGIN: "https://ai-passport.folotoy.com/" },
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const { port } = server.address();
+  const response = await fetch(`http://127.0.0.1:${port}/api/runtime-config`);
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    allowLocalFirmwareUpload: false,
+    analytics: null,
+    communityOrigin: "https://ai-passport.folotoy.com",
+    defaultLocale: "en",
   });
 });
 
