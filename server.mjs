@@ -9,7 +9,9 @@ import {
   communityOriginFromEnv,
   createCommunityFirmwareCache,
   fetchCommunityFirmware,
+  firmwareCdnOriginsFromEnv,
   normalizeCommunityOrigin,
+  normalizeFirmwareCdnOrigins,
 } from "./community-import.mjs";
 import {
   defaultLocaleFromEnv,
@@ -164,6 +166,7 @@ async function serveCommunityFirmware(request, response, {
   communityOrigin,
   defaultLocale,
   firmwareCache,
+  firmwareCdnOrigins,
   logger,
   requestId,
 }) {
@@ -180,6 +183,7 @@ async function serveCommunityFirmware(request, response, {
     const firmware = await communityFirmwareFetcher(payload?.url, undefined, {
       cache: firmwareCache,
       communityOrigin,
+      firmwareCdnOrigins,
       onRetry: ({ attempt, delayMs, error }) => {
         logger.warn("community_firmware_retry", {
           request_id: requestId,
@@ -232,6 +236,7 @@ async function serveCommunityFirmware(request, response, {
 async function serve(request, response, {
   communityFirmwareFetcher,
   firmwareCache,
+  firmwareCdnOrigins,
   logger,
   requestId,
   runtimeConfig,
@@ -268,6 +273,7 @@ async function serve(request, response, {
       communityOrigin: runtimeConfig.communityOrigin,
       defaultLocale: runtimeConfig.defaultLocale,
       firmwareCache,
+      firmwareCdnOrigins,
       logger,
       requestId,
     });
@@ -371,6 +377,9 @@ export function createAppServer(options = {}) {
   const communityOrigin = normalizeCommunityOrigin(
     options.communityOrigin ?? communityOriginFromEnv(env),
   );
+  const firmwareCdnOrigins = normalizeFirmwareCdnOrigins(
+    options.firmwareCdnOrigins ?? firmwareCdnOriginsFromEnv(env),
+  );
   const defaultLocale = normalizeLocale(
     options.defaultLocale ?? defaultLocaleFromEnv(env, communityOrigin),
   );
@@ -390,6 +399,7 @@ export function createAppServer(options = {}) {
     serve(request, response, {
       communityFirmwareFetcher,
       firmwareCache,
+      firmwareCdnOrigins,
       logger,
       requestId,
       runtimeConfig,

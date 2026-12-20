@@ -9,8 +9,34 @@ import {
 
 export { COMMUNITY_ORIGIN, normalizeCommunityOrigin };
 
+export const DEFAULT_FIRMWARE_CDN_ORIGINS = Object.freeze([
+  "https://s.folotoy.cn",
+]);
+
 export function communityOriginFromEnv(env = process.env) {
   return normalizeCommunityOrigin(env.EMULATOR_COMMUNITY_ORIGIN, COMMUNITY_ORIGIN);
+}
+
+export function normalizeFirmwareCdnOrigins(
+  values,
+  fallback = DEFAULT_FIRMWARE_CDN_ORIGINS,
+) {
+  if (values === undefined || values === null) return [...fallback];
+  const rawList = Array.isArray(values)
+    ? values
+    : String(values)
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+  if (rawList.length === 0) return [];
+  return [...new Set(rawList.map((entry) => normalizeCommunityOrigin(entry)))];
+}
+
+export function firmwareCdnOriginsFromEnv(env = process.env) {
+  if (env.EMULATOR_FIRMWARE_CDN_ORIGINS === undefined) {
+    return [...DEFAULT_FIRMWARE_CDN_ORIGINS];
+  }
+  return normalizeFirmwareCdnOrigins(env.EMULATOR_FIRMWARE_CDN_ORIGINS);
 }
 
 export const COMMUNITY_DOWNLOAD_RETRIES = 3;
@@ -190,6 +216,60 @@ async function readMetadata(response) {
   return payload;
 }
 
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function resolveFirmwareRedirectUrl(
+  response,
+  baseUrl,
+  { allowedOrigin, allowedCdnOrigins },
+) {
+  const location = response.headers.get("location");
+  if (!location || !location.trim()) {
+    throw new CommunityImportError("社区固件下载地址无效", 502, {
+      retryable: false,
+      details: upstreamResponseDetails("firmware_redirect", response),
+    });
+  }
+  let redirectUrl;
+  try {
+    redirectUrl = new URL(location.trim(), baseUrl);
+  } catch {
+    throw new CommunityImportError("社区固件下载地址无效", 502, {
+      retryable: false,
+      details: upstreamResponseDetails("firmware_redirect", response),
+    });
+  }
+  if (
+    redirectUrl.protocol !== "https:" ||
+    redirectUrl.username ||
+    redirectUrl.password
+  ) {
+    throw new CommunityImportError("社区固件下载地址无效", 502, {
+      retryable: false,
+      details: {
+        ...upstreamResponseDetails("firmware_redirect", response),
+        redirect_origin: redirectUrl.origin,
+      },
+    });
+  }
+  const sameOriginDownload =
+    redirectUrl.origin === allowedOrigin &&
+    redirectUrl.pathname.startsWith("/api/download/");
+  const allowedCdnDownload =
+    allowedCdnOrigins.includes(redirectUrl.origin) &&
+    redirectUrl.pathname.startsWith("/firmwares/");
+  if (!sameOriginDownload && !allowedCdnDownload) {
+    throw new CommunityImportError("社区固件下载地址无效", 502, {
+      retryable: false,
+      details: {
+        ...upstreamResponseDetails("firmware_redirect", response),
+        redirect_origin: redirectUrl.origin,
+      },
+    });
+  }
+  return redirectUrl;
+}
+
 export async function fetchCommunityFirmware(
   value,
   fetchImpl = fetch,
@@ -198,9 +278,11 @@ export async function fetchCommunityFirmware(
     retryDelay = waitForRetry,
     cache,
     communityOrigin = COMMUNITY_ORIGIN,
+    firmwareCdnOrigins = DEFAULT_FIRMWARE_CDN_ORIGINS,
   } = {},
 ) {
   const allowedOrigin = normalizeCommunityOrigin(communityOrigin);
+  const allowedCdnOrigins = normalizeFirmwareCdnOrigins(firmwareCdnOrigins);
   const preferEnglishTitle = allowedOrigin === "https://ai-passport.folotoy.com";
   const pickPlayTitle = (play) => String(
     (preferEnglishTitle
@@ -272,11 +354,24 @@ export async function fetchCommunityFirmware(
   if (cached) cache.entries.delete(cacheKey);
 
   const download = async () => retryCommunityOperation(async () => {
-    const firmwareResponse = await fetchImpl(downloadUrl, {
+    let firmwareResponse = await fetchImpl(downloadUrl, {
       headers: { accept: "application/octet-stream" },
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(30_000),
     });
+    if (REDIRECT_STATUSES.has(firmwareResponse.status)) {
+      const redirectUrl = resolveFirmwareRedirectUrl(
+        firmwareResponse,
+        downloadUrl,
+        { allowedOrigin, allowedCdnOrigins },
+      );
+      await firmwareResponse.body?.cancel?.().catch(() => {});
+      firmwareResponse = await fetchImpl(redirectUrl, {
+        headers: { accept: "application/octet-stream" },
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      });
+    }
     if (!firmwareResponse.ok) {
       throw new CommunityImportError(
         "社区固件下载失败",
