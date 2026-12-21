@@ -334,7 +334,11 @@ test("follows a single validated 302 redirect to the firmware CDN", async () => 
   const cdnUrl = `https://s.folotoy.cn/firmwares/sha256/${sha256}.bin`;
   const calls = [];
   const fetchImpl = async (url, init) => {
-    calls.push({ url: String(url), redirect: init?.redirect });
+    calls.push({
+      url: String(url),
+      redirect: init?.redirect,
+      purpose: init?.headers?.["x-ai-passport-download-purpose"],
+    });
     if (String(url).includes("/api/plays/id/3291")) {
       return Response.json({
         ok: true,
@@ -379,9 +383,9 @@ test("follows a single validated 302 redirect to the firmware CDN", async () => 
   assert.equal(result.sha256, sha256);
   assert.deepEqual(result.bytes, Buffer.from(bytes));
   assert.deepEqual(calls, [
-    { url: "https://ai-passport.folotoy.cn/api/plays/id/3291", redirect: "error" },
-    { url: "https://ai-passport.folotoy.cn/api/download/community/community-cb38f477", redirect: "manual" },
-    { url: cdnUrl, redirect: "error" },
+    { url: "https://ai-passport.folotoy.cn/api/plays/id/3291", redirect: "error", purpose: undefined },
+    { url: "https://ai-passport.folotoy.cn/api/download/community/community-cb38f477", redirect: "manual", purpose: "sync" },
+    { url: cdnUrl, redirect: "error", purpose: undefined },
   ]);
 });
 
