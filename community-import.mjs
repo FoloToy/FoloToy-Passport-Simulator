@@ -355,7 +355,10 @@ export async function fetchCommunityFirmware(
 
   const download = async () => retryCommunityOperation(async () => {
     let firmwareResponse = await fetchImpl(downloadUrl, {
-      headers: { accept: "application/octet-stream" },
+      headers: {
+        accept: "application/octet-stream",
+        "x-ai-passport-download-purpose": "sync",
+      },
       redirect: "manual",
       signal: AbortSignal.timeout(30_000),
     });
